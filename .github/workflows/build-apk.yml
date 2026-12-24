@@ -15,6 +15,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Use clean upstream Android Gradle files (AGP 8.11.1 / Gradle 8.14)
+        run: |
+          BASE="https://raw.githubusercontent.com/ksokolovskyi/gyver_lamp/main"
+          curl -fsSL "$BASE/android/settings.gradle.kts" -o android/settings.gradle.kts
+          curl -fsSL "$BASE/android/build.gradle.kts" -o android/build.gradle.kts
+          curl -fsSL "$BASE/android/app/build.gradle.kts" -o android/app/build.gradle.kts
+          curl -fsSL "$BASE/android/gradle.properties" -o android/gradle.properties
+          curl -fsSL "$BASE/android/gradle/wrapper/gradle-wrapper.properties" -o android/gradle/wrapper/gradle-wrapper.properties
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
