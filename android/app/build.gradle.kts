@@ -5,6 +5,13 @@ plugins {
 }
 
 android {
+    configurations.all {
+    resolutionStrategy.eachDependency {
+        attributes {
+            attribute(AndroidAttributes.MIN_SDK_VERSION, 21)
+        }
+    }
+}
     namespace = "com.example.gyver_lamp"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
