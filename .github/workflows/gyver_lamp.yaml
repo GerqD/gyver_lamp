@@ -25,26 +25,17 @@ jobs:
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/maven-mirror.gradle << 'EOF'
-          allprojects {
-              buildscript {
-                  repositories {
-                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
-                  }
-              }
-              repositories {
-                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
-              }
-          }
           settingsEvaluated { settings ->
-              settings.pluginManagement {
-                  repositories {
-                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
-                  }
+              settings.pluginManagement.repositories {
+                  clear()
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                  google()
+                  gradlePluginPortal()
               }
-              settings.dependencyResolutionManagement {
-                  repositories {
-                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
-                  }
+              settings.dependencyResolutionManagement.repositories {
+                  clear()
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                  google()
               }
           }
           EOF
