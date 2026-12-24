@@ -58,6 +58,12 @@ jobs:
             printf '\nandroid.ndk.suppressMinSdkVersionError=19\n' >> "$PROPS"
           fi
 
+      - name: Apply gunner47_v2 87 effects (if present)
+        run: |
+          if [ -f "apply_gunner47_87.py" ]; then
+            python3 apply_gunner47_87.py
+          fi
+
       - name: Build APK
         run: flutter build apk --release -t lib/main_production.dart
 
