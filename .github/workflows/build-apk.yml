@@ -21,10 +21,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Flutter (stable)
+      - name: Set up Flutter (3.38.x)
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.38.x'
           cache: true
 
       - name: Install dependencies
@@ -36,6 +37,16 @@ jobs:
           if ! grep -q 'android.permission.INTERNET' "$MANIFEST"; then
             python3 -c 'from pathlib import Path; p = Path("android/app/src/main/AndroidManifest.xml"); s = p.read_text(encoding="utf-8"); p.write_text(s.replace("<application", "<uses-permission android:name=\"android.permission.INTERNET\" />\n    <application", 1), encoding="utf-8")'
             echo "Added INTERNET permission"
+          fi
+
+      - name: Fix rive_common minSdk 16 -> 21 (CXX1110)
+        run: |
+          python3 -c 'import os, pathlib, re; root = pathlib.Path(os.environ.get("PUB_CACHE", os.path.expanduser("~/.pub-cache"))); [print("Patched:", p) or p.write_text(re.sub(r"\b(minSdkVersion|minSdk)(\s*=\s*|\s+)(?:1[0-9]|20)\b", r"\g<1>\g<2>21", p.read_text(encoding="utf-8")), encoding="utf-8") for p in list(root.rglob("android/build.gradle")) + list(root.rglob("android/build.gradle.kts")) if "rive_common" in str(p)]'
+          PROPS="android/gradle.properties"
+          if grep -q 'android.ndk.suppressMinSdkVersionError' "$PROPS"; then
+            sed -i 's/android.ndk.suppressMinSdkVersionError=.*/android.ndk.suppressMinSdkVersionError=19/' "$PROPS"
+          else
+            printf '\nandroid.ndk.suppressMinSdkVersionError=19\n' >> "$PROPS"
           fi
 
       - name: Build APK
