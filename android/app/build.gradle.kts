@@ -37,3 +37,14 @@ kotlin {
 flutter {
     source = "../.."
 }
+subprojects {
+    afterEvaluate {
+        if (hasProperty("android")) {
+            extensions.configure<com.android.build.gradle.BaseExtension> {
+                defaultConfig {
+                    minSdk = 26
+                }
+            }
+        }
+    }
+}
