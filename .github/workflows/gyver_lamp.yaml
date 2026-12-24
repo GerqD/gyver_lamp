@@ -1,11 +1,22 @@
-name: gyver_lamp
+name: Build APK
 
-on: [pull_request, push]
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
   build:
-    uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/flutter_package.yml@v1
-    with:
-      flutter_channel: stable
-      working_directory: .
-      coverage_excludes: 'packages/**/*.dart lib/l10n/arb/*.dart'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build apk --release --target lib/main_production.dart
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gyver-lamp-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
