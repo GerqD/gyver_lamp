@@ -1180,9 +1180,14 @@ class _AlarmSheet extends StatefulWidget {
 class _AlarmSheetState extends State<_AlarmSheet> {
   final List<bool> _enabled = List<bool>.filled(7, false);
   final List<int> _minutes = List<int>.filled(7, 420); // 07:00
+  final List<bool> _schEnabled = List<bool>.filled(7, false);
+  final List<int> _schStart = List<int>.filled(7, 480); // 08:00
+  final List<int> _schEnd = List<int>.filled(7, 1380); // 23:00
   final TextEditingController _textController = TextEditingController();
   int _dawnMode = 1; // 1..9 -> 5..60 min
   bool _loading = false;
+  bool _scheduleSupported = false;
+  bool _scheduleChecked = false;
   String? _status;
   String? _error;
 
@@ -1190,7 +1195,18 @@ class _AlarmSheetState extends State<_AlarmSheet> {
   void initState() {
     super.initState();
     if (widget.address != null && widget.port != null) {
-      unawaited(_send('ALM_GET'));
+      unawaited(_loadAll());
+    }
+  }
+
+  Future<void> _loadAll() async {
+    await _send('ALM_GET');
+    final ok = await _send('SCH_GET', silentTimeout: true);
+    if (mounted) {
+      setState(() {
+        _scheduleChecked = true;
+        if (!ok) _scheduleSupported = false;
+      });
     }
   }
 
@@ -1200,20 +1216,23 @@ class _AlarmSheetState extends State<_AlarmSheet> {
     super.dispose();
   }
 
-  Future<void> _send(
+  Future<bool> _send(
     String command, {
     bool expectReply = true,
+    bool silentTimeout = false,
     String? successMessage,
   }) async {
     final address = widget.address;
     final port = widget.port;
     if (address == null || port == null) {
-      return;
+      return false;
     }
     setState(() {
       _loading = true;
-      _error = null;
-      _status = null;
+      if (!silentTimeout) {
+        _error = null;
+        _status = null;
+      }
     });
 
     RawDatagramSocket? socket;
@@ -1230,7 +1249,7 @@ class _AlarmSheetState extends State<_AlarmSheet> {
             _status = successMessage;
           });
         }
-        return;
+        return true;
       }
 
       final completer = Completer<String>();
@@ -1250,18 +1269,21 @@ class _AlarmSheetState extends State<_AlarmSheet> {
           _status = successMessage;
         });
       }
+      return true;
     } on TimeoutException {
-      if (mounted) {
+      if (mounted && !silentTimeout) {
         setState(() {
           _error = 'Лампа не ответила на $command';
         });
       }
+      return false;
     } catch (e) {
-      if (mounted) {
+      if (mounted && !silentTimeout) {
         setState(() {
           _error = 'Ошибка связи: $e';
         });
       }
+      return false;
     } finally {
       await sub?.cancel();
       socket?.close();
@@ -1274,21 +1296,33 @@ class _AlarmSheetState extends State<_AlarmSheet> {
   }
 
   void _parseReply(String reply) {
-    // gunner47_v2 format: ALMS s1..s7 t1..t7 dawnMode(1..9)
-    if (!reply.startsWith('ALMS')) {
-      return;
-    }
     final parts = reply.split(RegExp(r'\s+'));
-    if (parts.length < 16 || !mounted) {
+    if (!mounted) return;
+
+    // gunner47_v2 format: ALMS s1..s7 t1..t7 dawnMode(1..9)
+    if (reply.startsWith('ALMS') && parts.length >= 16) {
+      setState(() {
+        for (var i = 0; i < 7; i++) {
+          _enabled[i] = (int.tryParse(parts[1 + i]) ?? 0) == 1;
+          _minutes[i] = (int.tryParse(parts[8 + i]) ?? 420).clamp(0, 1439);
+        }
+        _dawnMode = (int.tryParse(parts[15]) ?? 1).clamp(1, 9);
+      });
       return;
     }
-    setState(() {
-      for (var i = 0; i < 7; i++) {
-        _enabled[i] = (int.tryParse(parts[1 + i]) ?? 0) == 1;
-        _minutes[i] = (int.tryParse(parts[8 + i]) ?? 420).clamp(0, 1439);
-      }
-      _dawnMode = (int.tryParse(parts[15]) ?? 1).clamp(1, 9);
-    });
+
+    // Weekly schedule patch format: SCH s1..s7 st1..st7 en1..en7
+    if (reply.startsWith('SCH') && parts.length >= 22) {
+      setState(() {
+        _scheduleSupported = true;
+        _scheduleChecked = true;
+        for (var i = 0; i < 7; i++) {
+          _schEnabled[i] = (int.tryParse(parts[1 + i]) ?? 0) == 1;
+          _schStart[i] = (int.tryParse(parts[8 + i]) ?? 480).clamp(0, 1439);
+          _schEnd[i] = (int.tryParse(parts[15 + i]) ?? 1380).clamp(0, 1439);
+        }
+      });
+    }
   }
 
   String _fmt(int totalMinutes) {
@@ -1314,6 +1348,32 @@ class _AlarmSheetState extends State<_AlarmSheet> {
       _minutes[dayIndex] = mins;
     });
     await _send('ALM_SET${dayIndex + 1} $mins');
+  }
+
+  Future<void> _pickScheduleTime(int dayIndex, {required bool isStart}) async {
+    final current = isStart ? _schStart[dayIndex] : _schEnd[dayIndex];
+    final initial = TimeOfDay(
+      hour: current ~/ 60,
+      minute: current % 60,
+    );
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: initial,
+    );
+    if (picked == null || !mounted) {
+      return;
+    }
+    final mins = picked.hour * 60 + picked.minute;
+    setState(() {
+      if (isStart) {
+        _schStart[dayIndex] = mins;
+      } else {
+        _schEnd[dayIndex] = mins;
+      }
+    });
+    await _send(
+      'SCH_SET${dayIndex + 1} ${_schStart[dayIndex]} ${_schEnd[dayIndex]}',
+    );
   }
 
   Future<void> _syncManualTime(bool isEn) async {
@@ -1361,6 +1421,38 @@ class _AlarmSheetState extends State<_AlarmSheet> {
     }
   }
 
+  Future<void> _confirmAndSendNetworkCommand({
+    required bool isEn,
+    required String command,
+    required String title,
+    required String message,
+    required String successMessage,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(isEn ? 'Cancel' : 'Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(isEn ? 'Continue' : 'Подтвердить'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _send(
+      command,
+      expectReply: false,
+      successMessage: successMessage,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isEn = Localizations.localeOf(context).languageCode == 'en';
@@ -1368,7 +1460,7 @@ class _AlarmSheetState extends State<_AlarmSheet> {
     final connected = widget.address != null && widget.port != null;
 
     return DefaultTabController(
-      length: 3,
+      length: 5,
       child: Padding(
         padding: EdgeInsets.only(
           left: 16,
@@ -1387,14 +1479,14 @@ class _AlarmSheetState extends State<_AlarmSheet> {
                 children: [
                   Expanded(
                     child: Text(
-                      isEn ? 'Lamp Functions' : 'Будильник, часы и текст',
+                      isEn ? 'Lamp Functions' : 'Будильник и расписание',
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
                   if (connected)
                     IconButton(
-                      tooltip: isEn ? 'Refresh alarms' : 'Обновить будильник',
-                      onPressed: _loading ? null : () => _send('ALM_GET'),
+                      tooltip: isEn ? 'Refresh' : 'Обновить',
+                      onPressed: _loading ? null : () => unawaited(_loadAll()),
                       icon: const Icon(Icons.refresh_rounded),
                     ),
                 ],
@@ -1410,10 +1502,14 @@ class _AlarmSheetState extends State<_AlarmSheet> {
                 )
               else ...[
                 TabBar(
+                  isScrollable: true,
+                  tabAlignment: TabAlignment.start,
                   tabs: [
                     Tab(text: isEn ? 'Alarm' : 'Будильник'),
+                    Tab(text: isEn ? 'Schedule' : 'Расписание'),
                     Tab(text: isEn ? 'Clock' : 'Часы'),
                     Tab(text: isEn ? 'Text' : 'Текст'),
+                    Tab(text: isEn ? 'Wi-Fi / AP' : 'Сеть / AP'),
                   ],
                 ),
                 if (_loading) const LinearProgressIndicator(),
@@ -1530,7 +1626,122 @@ class _AlarmSheetState extends State<_AlarmSheet> {
                           ),
                         ],
                       ),
-                      // Tab 2: Clock
+                      // Tab 2: Weekly Schedule (autonomous on ESP8266, dawn alarm has priority)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (_scheduleChecked && !_scheduleSupported)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text(
+                                isEn
+                                    ? 'Lamp did not answer SCH_GET. Flash gunner47_v2 with apply_gunner47_schedule.py to enable autonomous weekly schedule.'
+                                    : 'Лампа не ответила на SCH_GET. Прошейте ESP8266 патчем apply_gunner47_schedule.py, чтобы расписание работало автономно и не мешало будильнику.',
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            )
+                          else
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text(
+                                isEn
+                                    ? 'Dawn alarm always has priority over the schedule — even if the alarm rings before the scheduled start.'
+                                    : 'Будильник-рассвет всегда имеет приоритет: он сработает, даже если его время раньше начала работы по графику.',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ),
+                          const Divider(height: 1),
+                          Expanded(
+                            child: ListView.separated(
+                              itemCount: 7,
+                              separatorBuilder: (_, __) =>
+                                  const Divider(height: 1),
+                              itemBuilder: (context, i) {
+                                final overnight = _schStart[i] > _schEnd[i];
+                                return ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(
+                                    overnight
+                                        ? '${days[i]} (+1)'
+                                        : days[i],
+                                  ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      TextButton(
+                                        style: TextButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                          ),
+                                          minimumSize: const Size(0, 36),
+                                        ),
+                                        onPressed: _loading
+                                            ? null
+                                            : () => _pickScheduleTime(
+                                                  i,
+                                                  isStart: true,
+                                                ),
+                                        child: Text(
+                                          _fmt(_schStart[i]),
+                                          style: const TextStyle(
+                                            fontSize: 14,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      const Text('–'),
+                                      TextButton(
+                                        style: TextButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                          ),
+                                          minimumSize: const Size(0, 36),
+                                        ),
+                                        onPressed: _loading
+                                            ? null
+                                            : () => _pickScheduleTime(
+                                                  i,
+                                                  isStart: false,
+                                                ),
+                                        child: Text(
+                                          _fmt(_schEnd[i]),
+                                          style: const TextStyle(
+                                            fontSize: 14,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      Switch(
+                                        value: _schEnabled[i],
+                                        onChanged: _loading
+                                            ? null
+                                            : (val) {
+                                                setState(
+                                                  () => _schEnabled[i] = val,
+                                                );
+                                                unawaited(
+                                                  _send(
+                                                    'SCH_SET${i + 1} ${val ? "ON" : "OFF"}',
+                                                  ),
+                                                );
+                                              },
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                      // Tab 3: Clock
                       ListView(
                         padding: const EdgeInsets.only(top: 8),
                         children: [
@@ -1641,6 +1852,97 @@ class _AlarmSheetState extends State<_AlarmSheet> {
                           ),
                         ],
                       ),
+                      // Tab 5: Network / AP Mode (uses USE_SECRET_COMMANDS)
+                      ListView(
+                        padding: const EdgeInsets.only(top: 8),
+                        children: [
+                          Text(
+                            isEn
+                                ? 'Switch the lamp between Access Point (AP) mode and home Wi-Fi client mode, or reset saved Wi-Fi credentials to reopen the setup portal.'
+                                : 'Переключайте лампу между режимом точки доступа (AP) и клиентом домашнего Wi-Fi или сбросьте сохранённую сеть для повторного входа в портал настройки.',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          const SizedBox(height: 16),
+                          FilledButton.icon(
+                            onPressed: _loading
+                                ? null
+                                : () => _confirmAndSendNetworkCommand(
+                                      isEn: isEn,
+                                      command: 'TXT-esp_mode=0',
+                                      title: isEn
+                                          ? 'Switch to AP mode?'
+                                          : 'Включить точку доступа (AP)?',
+                                      message: isEn
+                                          ? 'The lamp will restart as Wi-Fi network "GyverLamp" (password: 12345678, IP: 192.168.4.1).'
+                                          : 'Лампа мигнёт синим и перезагрузится в режим точки доступа «GyverLamp» (пароль 12345678, IP 192.168.4.1).',
+                                      successMessage: isEn
+                                          ? 'Sent TXT-esp_mode=0. Connect to Wi-Fi "GyverLamp".'
+                                          : 'Отправлено TXT-esp_mode=0. Подключайтесь к сети «GyverLamp».',
+                                    ),
+                            icon: const Icon(Icons.wifi_tethering_rounded),
+                            label: Text(
+                              isEn
+                                  ? 'Switch to AP mode (GyverLamp)'
+                                  : 'Режим точки доступа (AP)',
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            onPressed: _loading
+                                ? null
+                                : () => _confirmAndSendNetworkCommand(
+                                      isEn: isEn,
+                                      command: 'TXT-esp_mode=1',
+                                      title: isEn
+                                          ? 'Switch to Wi-Fi client?'
+                                          : 'Переключить в Wi-Fi клиент?',
+                                      message: isEn
+                                          ? 'The lamp will restart and connect to your saved router (or open the setup portal if none is saved).'
+                                          : 'Лампа перезагрузится и подключится к роутеру (если сеть не задана, откроется портал настройки GyverLamp).',
+                                      successMessage: isEn
+                                          ? 'Sent TXT-esp_mode=1.'
+                                          : 'Отправлено TXT-esp_mode=1. Лампа перезагружается.',
+                                    ),
+                            icon: const Icon(Icons.wifi_rounded),
+                            label: Text(
+                              isEn
+                                  ? 'Switch to Wi-Fi client mode'
+                                  : 'Режим Wi-Fi клиента (роутер)',
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            onPressed: _loading
+                                ? null
+                                : () => _confirmAndSendNetworkCommand(
+                                      isEn: isEn,
+                                      command: 'TXT-reset=wifi',
+                                      title: isEn
+                                          ? 'Reset saved Wi-Fi?'
+                                          : 'Сбросить настройки Wi-Fi?',
+                                      message: isEn
+                                          ? 'Saved router SSID and password will be erased. After restart, connect to "GyverLamp" (12345678) and open 192.168.4.1.'
+                                          : 'Сохранённые имя сети и пароль будут стёрты. После перезагрузки подключитесь к «GyverLamp» (12345678) и откройте 192.168.4.1.',
+                                      successMessage: isEn
+                                          ? 'Sent TXT-reset=wifi.'
+                                          : 'Отправлено TXT-reset=wifi. Настройки Wi-Fi сброшены.',
+                                    ),
+                            icon: const Icon(Icons.restart_alt_rounded),
+                            label: Text(
+                              isEn
+                                  ? 'Reset Wi-Fi (setup portal)'
+                                  : 'Сбросить Wi-Fi (портал настройки)',
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            isEn
+                                ? 'Physical button shortcut: 7 quick clicks toggle AP <-> Wi-Fi client mode.'
+                                : 'С физической кнопки: 7 быстрых нажатий переключают режим «Точка доступа ↔ Wi-Fi клиент» (лампа мигнёт красным 3 сек и перезагрузится).',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -1678,7 +1980,7 @@ class ControlAppBar extends StatelessWidget implements PreferredSizeWidget {
       leading: const ConnectionStatusIndicator(),
       actions: [
         IconButton(
-          tooltip: 'Будильник-рассвет',
+          tooltip: 'Будильник, расписание, часы, текст, сеть',
           icon: const Icon(Icons.alarm_rounded),
           onPressed: () {
             showAlarmSheet(context);
@@ -1726,4 +2028,4 @@ if export_line not in text:
     gen_exports.write_text(text.rstrip() + "\n" + export_line + "\n", encoding="utf-8")
     print("Updated: generators.dart")
 
-print("Done: 87 gunner47_v2 effects installed (17 native FastLED ports + 70 procedural previews).")
+print("Done: 87 gunner47_v2 effects + Alarm, Schedule, Clock, Running Text and Wi-Fi/AP mode installed.")
